@@ -179,7 +179,13 @@ export function createShadows() {
     svg.appendChild(layer);
   }
 
-  return { add, draw, defs };
+  /** Blur is the costliest part of the shadows; it is turned off when the frame rate drops. */
+  function setBlur(on: boolean) {
+    soft.setAttribute('filter', on ? 'url(#shadow-soft)' : '');
+    contact.setAttribute('filter', on ? 'url(#shadow-contact)' : '');
+  }
+
+  return { add, draw, setBlur, defs };
 }
 
 // ---------------------------------------------------------------------------

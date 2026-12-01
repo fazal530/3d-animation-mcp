@@ -227,6 +227,8 @@ export function createFamily(stations: Record<StationName, Station>) {
     return at(m.playGoal, m.yaw, 'play');
   }
 
+  // The first update only takes stock (a resumed life must not re-announce births).
+  let started = false;
   function update(ctx: FamilyContext): FamilyOutput {
     const out: FamilyOutput = { look: null, arms: null, births: [] };
     const A = ctx.ahmad;
@@ -236,12 +238,13 @@ export function createFamily(stations: Record<StationName, Station>) {
     for (const m of members) {
       m.age = m.kind === 'wife' ? ctx.ahmadAge + WIFE.ageGap : ctx.ahmadAge - m.bornAtAge;
       const born = m.age >= 0;
-      if (born && !m.born && ctx.simDt > 0) {
+      if (born && !m.born && ctx.simDt > 0 && started) {
         const c = CHILDREN.find((c) => c.id === m.id)!;
         out.births.push({ name: m.name, announce: c.announce, note: c.note });
         m.pos.copy(wife.pos);
       }
       m.born = born;
+      if (born && !started && m.kind === 'child') m.pos.copy(wife.pos);
       if (m.kind === 'child') m.rig.root.scale.setScalar(0.3 + 0.62 * THREE.MathUtils.clamp(m.age / 16, 0, 1));
     }
     const walkers = kids.filter((k) => k.born && k.age >= BABY_AGE);
@@ -385,6 +388,7 @@ export function createFamily(stations: Record<StationName, Station>) {
       applyPose(b.rig, pose, ctx.dt);
     });
     for (const k of kids) if (!k.born) k.rig.root.userData.hidden = true;
+    started = true;
 
     // The ball and Ahmad's part in the game.
     ballRoot.userData.hidden = !ballInfo;
@@ -409,6 +413,8 @@ export function createFamily(stations: Record<StationName, Station>) {
     speakers,
     update,
     /** The eldest child old enough to talk, for lines like greeting the grandparents. */
+    /** Name, age and kind of each family member (for the info card). */
+    members: () => members.map((m) => ({ id: m.id, name: m.name, kind: m.kind, age: m.age, born: m.born, rig: m.rig })),
     eldestSpeaker: () => kids.find((k) => k.born && k.age >= PLAY_AGE)?.id ?? null,
   };
 }

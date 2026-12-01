@@ -6,6 +6,8 @@
 import * as THREE from 'three';
 
 const mat = (color, extra = {}) => new THREE.MeshLambertMaterial({ color, flatShading: true, ...extra });
+/** Marks a material so the seasons can recolour it ('leaf' | 'pine' | 'grass' | 'fruit'). */
+const seasonal = (m, kind) => ((m.userData.season = kind), (m.userData.base = m.color.clone()), m);
 
 function addPart(parent, geometry, material, [x, y, z], { rot = [0, 0, 0], scale = [1, 1, 1] } = {}) {
   const m = new THREE.Mesh(geometry, material);
@@ -28,12 +30,12 @@ function fruitTree(x, z, rand) {
   const g = new THREE.Group();
   g.position.set(x, 0, z);
   addPart(g, new THREE.CylinderGeometry(0.12, 0.2, 1.3, 8), mat('#7a5233'), [0, 0.65, 0]);
-  const leaf = mat('#3f9a4a');
-  const leafLight = mat('#58b35a');
+  const leaf = seasonal(mat('#3f9a4a'), 'leaf');
+  const leafLight = seasonal(mat('#58b35a'), 'leaf');
   addPart(g, new THREE.IcosahedronGeometry(0.85, 1), leaf, [0, 1.75, 0]);
   addPart(g, new THREE.IcosahedronGeometry(0.6, 1), leafLight, [0.35, 2.2, 0.25]);
   addPart(g, new THREE.IcosahedronGeometry(0.55, 1), leafLight, [-0.4, 2.05, -0.2]);
-  const fruitMat = mat('#e0483b');
+  const fruitMat = seasonal(mat('#e0483b'), 'fruit');
   for (let i = 0; i < 6; i++) {
     const a = rand() * Math.PI * 2;
     addPart(g, new THREE.IcosahedronGeometry(0.1, 0), fruitMat, [Math.cos(a) * 0.78, 1.45 + rand() * 0.7, Math.sin(a) * 0.78]);
@@ -46,8 +48,8 @@ function pine(x, z, s = 1) {
   g.position.set(x, 0, z);
   g.scale.setScalar(s);
   addPart(g, new THREE.CylinderGeometry(0.08, 0.14, 0.6, 7), mat('#6b4a2f'), [0, 0.3, 0]);
-  addPart(g, new THREE.ConeGeometry(0.7, 1.2, 9), mat('#2f7f4f'), [0, 1.0, 0]);
-  addPart(g, new THREE.ConeGeometry(0.5, 1.0, 9), mat('#3b915a'), [0, 1.6, 0]);
+  addPart(g, new THREE.ConeGeometry(0.7, 1.2, 9), seasonal(mat('#2f7f4f'), 'pine'), [0, 1.0, 0]);
+  addPart(g, new THREE.ConeGeometry(0.5, 1.0, 9), seasonal(mat('#3b915a'), 'pine'), [0, 1.6, 0]);
   return g;
 }
 
@@ -145,7 +147,7 @@ export function createGarden() {
 
   // --- Ground (flat, drawn first, in this order) ---
   const soil = addPart(new THREE.Group(), new THREE.BoxGeometry(GARDEN_W, 0.4, GARDEN_D), mat('#8f6446'), [0, -0.38, 0]);
-  const grass = addPart(new THREE.Group(), new THREE.BoxGeometry(GARDEN_W, 0.18, GARDEN_D, 14, 1, 10), mat('#7cc96f'), [0, -0.09, 0]);
+  const grass = addPart(new THREE.Group(), new THREE.BoxGeometry(GARDEN_W, 0.18, GARDEN_D, 14, 1, 10), seasonal(mat('#7cc96f'), 'grass'), [0, -0.09, 0]);
   ground.push(soil, grass);
 
   // Stepping-stone path
@@ -224,5 +226,5 @@ export function createGarden() {
     lawn: { pos: [0.9, 1.3], look: [2.1, 0.1] },
   };
 
-  return { ground, props, stations, parentSeats, birds, trees, flowers: bed.flowers, windowMat };
+  return { ground, props, stations, parentSeats, birds, trees, flowerBed: bed.group, flowers: bed.flowers, windowMat };
 }

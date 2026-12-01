@@ -10,6 +10,8 @@ import { addGait, applyPose, prayerPose, SEATED, standing, type Pose } from './p
 import { createFamily, familySummary } from './family';
 import { createShadows, varyColors } from './realism';
 import { createSpace } from './space';
+import { createSeasons, seasonAt, seasonIndex, SEASONS } from './seasons';
+import { createSound } from './sound';
 
 /** Shared zoom state: 0 = in the garden, 0.5 = Earth & Moon, 1 = the whole solar system. */
 export interface ZoomState {
@@ -70,7 +72,51 @@ interface Sim {
 
 const zeroCounts = () => Object.fromEntries(COMMANDS.map((c) => [c.id, 0])) as Record<CommandId, number>;
 
-function createSim(door: Station): Sim {
+const SAVE_KEY = 'ahmads-garden-v1';
+interface Saved {
+  T: number;
+  deeds: Record<CommandId, number>;
+  total: number;
+  log: Sim['log'];
+  speed: number;
+}
+
+/** A life saved in this browser, if there is one worth continuing. */
+function loadSaved(): Saved | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(SAVE_KEY) ?? 'null') as Saved | null;
+    if (!v || typeof v.T !== 'number' || ageOf(v.T) >= JUDGEMENT_AGE - 0.5) return null;
+    return v;
+  } catch {
+    return null;
+  }
+}
+
+function saveSim(s: Sim) {
+  try {
+    if (s.mode === 'judgement') localStorage.removeItem(SAVE_KEY);
+    else localStorage.setItem(SAVE_KEY, JSON.stringify({ T: s.T, deeds: s.deeds, total: s.total, log: s.log.slice(0, 20), speed: s.speed } satisfies Saved));
+  } catch {
+    /* storage full or blocked: nothing to do */
+  }
+}
+
+function createSim(door: Station, saved: Saved | null = null): Sim {
+  const sim = createFreshSim(door);
+  if (!saved) return sim;
+  // Continue his life the next morning, with his book of deeds as it was.
+  const day = Math.floor(saved.T / 24) + 1;
+  sim.T = day * 24 + WAKE_HOUR;
+  sim.dayIndex = day;
+  sim.deeds = { ...zeroCounts(), ...saved.deeds };
+  sim.total = saved.total;
+  sim.speed = saved.speed || 1;
+  sim.log = [{ day: day + 1, time: clock(sim.T), text: '☀ Welcome back — a new day begins' }, ...(saved.log ?? [])];
+  sim.events = [{ type: 'say', text: 'Assalamu alaikum, welcome back!' }];
+  return sim;
+}
+
+function createFreshSim(door: Station): Sim {
   return {
     T: WAKE_HOUR,
     speed: 1,
@@ -162,9 +208,19 @@ interface SceneProps {
   svgHost: RefObject<HTMLDivElement | null>;
   fxHost: RefObject<HTMLDivElement | null>;
   onStations: (door: Station) => void;
+  api: MutableRefObject<SceneApi | null>;
 }
 
-function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrapper, skyHost, svgHost, fxHost, onStations }: SceneProps) {
+/** What the page (outside the 3D scene) can ask the scene. */
+export interface SceneApi {
+  /** Who is at this point of the garden view (client coordinates), if anyone. */
+  pick: (clientX: number, clientY: number) => string | null;
+  describe: (id: string) => { title: string; lines: string[] } | null;
+  sound: ReturnType<typeof createSound>;
+  quality: () => { level: number; fps: number; renderMs: number };
+}
+
+function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrapper, skyHost, svgHost, fxHost, onStations, api }: SceneProps) {
   const { camera, size, scene } = useThree();
 
   const world = useMemo(() => {
@@ -207,8 +263,32 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
     shadows.add([ahmad.root, mother.root, father.root, ...family.props], 0.3);
 
     const space = createSpace();
+    const seasons = createSeasons([...garden.ground, ...garden.props]);
+    const sound = createSound();
 
-    return { garden, ahmad, parents, family, speakers, sun, ambient, skyFill, bounce, shadows, birdHomes, life, space };
+    // Render passes that never move are drawn once and reused until the light changes;
+    // swaying trees and flowers are redrawn every few frames.
+    const passKind = new Map<THREE.Object3D, 'static' | 'slow'>();
+    garden.ground.forEach((g) => passKind.set(g, 'static'));
+    garden.props.forEach((p) => {
+      if (garden.birds.includes(p as THREE.Group)) return;
+      passKind.set(p, garden.trees.includes(p as THREE.Group) || p === garden.flowerBed ? 'slow' : 'static');
+    });
+    const quality = { level: 0, fps: 60, frames: 0, acc: 0, frame: 0, renderMs: 0 };
+
+    // Who can be tapped, and how tall they are (for picking on screen).
+    const pickables: { id: string; obj: THREE.Object3D; height: number }[] = [
+      { id: 'ahmad', obj: ahmad.root, height: 1.9 },
+      { id: 'mother', obj: mother.root, height: 1.9 },
+      { id: 'father', obj: father.root, height: 1.9 },
+      ...family.members().map((m) => ({ id: m.id, obj: m.rig.root, height: 1.9 })),
+      { id: 'cat', obj: life.creatures.cat, height: 0.55 },
+      ...life.creatures.hens.map((obj) => ({ id: 'hen', obj, height: 0.55 })),
+      ...life.creatures.sheep.map((obj) => ({ id: 'sheep', obj, height: 0.85 })),
+      ...garden.birds.map((obj) => ({ id: 'bird', obj, height: 0.4 })),
+    ];
+
+    return { garden, ahmad, parents, family, speakers, sun, ambient, skyFill, bounce, shadows, birdHomes, life, space, seasons, sound, passKind, quality, pickables, cache: new Map<THREE.Object3D, { g: SVGGElement; key: string; frame: number }>() };
   }, []);
 
   useEffect(() => onStations(world.garden.stations.door), [world, onStations]);
@@ -280,7 +360,8 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
     world.life.resize(size.width, size.height);
     world.space.resize(size.width, size.height);
     const cam = camera as THREE.OrthographicCamera;
-    cam.zoom = Math.min(size.width / 22.5, size.height / 15.5);
+    // Portrait screens (phones) crop the garden's empty corners a little to show it larger.
+    cam.zoom = Math.min(size.width / (size.height > size.width ? 19 : 22.5), size.height / 15.5);
     cam.updateProjectionMatrix();
   }, [size, camera, renderer, world]);
 
@@ -361,6 +442,7 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
 
   const start = (s: Sim, task: Task) => {
     s.task = task;
+    if (task.activity === 'pray') world.sound.chime();
     if (task.station) {
       s.target = new THREE.Vector2(...world.garden.stations[task.station].pos);
       s.mode = 'walking';
@@ -597,6 +679,9 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
     // 7. Day / night lighting.
     const judgement = s.mode === 'judgement';
     const L = lighting(hour, judgement);
+    const seasonPos = seasonAt(s.dayIndex, hour);
+    const seasonKey = world.seasons.update(seasonPos);
+    const snow = seasonIndex(seasonPos) === 3;
     const rain = judgement ? 0 : rainAt(s.dayIndex, hour);
     L.sky.lerp(RAIN_SKY, rain * 0.65);
     const sunUp = L.elevation > -0.05 || judgement;
@@ -644,6 +729,7 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
         realDt: live ? dt : 0,
         daylight: L.daylight,
         rain,
+        snow,
         ahmad: { x: s.pos.x, z: s.pos.y, yaw: s.yaw, hidden: s.mode === 'sleeping', activity },
       },
       garden.trees,
@@ -669,6 +755,7 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
 
     // 9a. Zoom between the garden and space.
     const Z = zoom.current;
+    world.sound.update({ daylight: L.daylight, rain, snow, quiet: !live || Z.z > 0.06, dt });
     Z.z = THREE.MathUtils.damp(Z.z, Z.target, 2.6, dt);
     if (Math.abs(Z.z - Z.target) < 0.0005) Z.z = Z.target;
     const gardenScale = Math.exp(Math.log(0.035) * smooth(0, 0.12, Z.z));
@@ -689,6 +776,25 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
     if (showSpace) world.space.render();
     if (gardenAlpha <= 0) return; // the garden is a dot on the Earth — no need to draw it
 
+    // 9b. Adapt quality to the device: drop shadow blur when the frame rate is low, and draw
+    // every other frame when even that is not enough (the simulation still runs every frame).
+    const Q = world.quality;
+    Q.frame++;
+    Q.frames++;
+    Q.acc += delta;
+    if (Q.acc >= 2) {
+      Q.fps = Q.frames / Q.acc;
+      Q.frames = 0;
+      Q.acc = 0;
+      const level = Q.renderMs > 30 ? 2 : Q.fps < 24 ? Math.max(1, Math.min(Q.level, 1)) : Q.fps > 50 && Q.renderMs < 12 ? 0 : Q.level;
+      if (level !== Q.level) {
+        Q.level = level;
+        world.shadows.setBlur(level === 0);
+      }
+    }
+    if (Q.level >= 2 && Q.frame % 2) return;
+    const renderStart = performance.now();
+
     // 9. Render with SVGRenderer: ground pieces first, then soft shadows, then props back-to-front.
     const camDir = state.camera.getWorldDirection(new THREE.Vector3());
     const tmp = new THREE.Vector3();
@@ -698,10 +804,43 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
       .map((x) => x.o);
     const groundPasses = [...garden.ground, ...world.life.ground];
     const passes = [...groundPasses, ...props];
+    const svg = renderer.domElement;
+    // Anything that changes how still objects look: light, season, window glow, view size.
+    const lightKey = [
+      sun.color.getHexString(), sun.intensity.toFixed(2), sun.position.x.toFixed(2), sun.position.y.toFixed(2),
+      ambient.color.getHexString(), world.skyFill.color.getHexString(), world.skyFill.intensity.toFixed(2),
+      world.bounce.intensity.toFixed(2), garden.windowMat.color.getHexString(), seasonKey, size.width, size.height,
+    ].join('|');
+    // Out-of-date still objects are redrawn a few per frame, oldest first (spreads the work out).
+    if (import.meta.env.DEV && (window as { __nocache?: boolean }).__nocache) world.cache.clear();
+    const stale = [...world.cache].filter(([o, c]) => c.key !== lightKey || (world.passKind.get(o) === 'slow' && Q.frame - c.frame >= 4));
+    const redraw = new Set(stale.sort((a, b) => a[1].frame - b[1].frame).slice(0, 4).map(([o]) => o));
     const renderPass = (pass: THREE.Object3D) => {
       if (pass.userData.hidden) return;
+      const kind = world.passKind.get(pass);
+      let cached = kind ? world.cache.get(pass) : undefined;
+      if (cached && !redraw.has(pass)) return void svg.appendChild(cached.g);
+      const before = svg.childNodes.length;
       for (const o of passes) o.visible = o === pass;
       renderer.render(state.scene, state.camera);
+      if (!kind) return;
+      // Keep a copy of this pass's paths (the renderer reuses its own path nodes every frame).
+      if (!cached) {
+        cached = { g: document.createElementNS('http://www.w3.org/2000/svg', 'g'), key: '', frame: 0 };
+        world.cache.set(pass, cached);
+      }
+      const nodes = Array.from(svg.childNodes).slice(before) as SVGElement[];
+      cached.g.replaceChildren(
+        ...nodes.map((n) => {
+          const copy = n.cloneNode() as SVGElement;
+          copy.style.stroke = copy.style.fill;
+          n.remove();
+          return copy;
+        }),
+      );
+      cached.key = lightKey;
+      cached.frame = Q.frame;
+      svg.appendChild(cached.g);
     };
     renderer.clear();
     renderer.domElement.style.backgroundColor = 'transparent';
@@ -710,11 +849,77 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
     const shade = (sunUp ? 0.1 + 0.26 * L.daylight : 0.07) * (1 - 0.65 * rain);
     world.shadows.draw(renderer.domElement, state.camera, size.width, size.height, sun.position.clone().normalize(), judgement ? 0.12 : shade, judgement ? 0.25 : 0.16 + shade * 0.7, GROUND_OUTLINE);
     props.forEach(renderPass);
-    for (const node of renderer.domElement.children) {
+    for (const node of svg.children) {
       const el = node as SVGElement;
-      el.style.stroke = el.style.fill;
+      if (el.tagName === 'path') el.style.stroke = el.style.fill;
     }
+    Q.renderMs = THREE.MathUtils.lerp(Q.renderMs, performance.now() - renderStart, 0.1);
   }, 1);
+
+  // --- Picking and descriptions for the info card ---
+  useEffect(() => {
+    const describe = (id: string) => {
+      const s = simRef.current;
+      if (!s) return null;
+      const age = ageOf(s.T);
+      const hour = hourOf(s.T);
+      const doing = s.mode === 'doing' ? s.task?.activity : undefined;
+      const parentsAway = s.mode === 'judgement' || hour >= 21 || hour < 4.6;
+      switch (id) {
+        case 'ahmad':
+          return {
+            title: 'Ahmad',
+            lines: [`Age ${Math.floor(age)} · ${s.total} good deeds in his book`, `Today: ${Object.values(s.today).reduce((a, b) => a + b, 0)} deeds so far`, s.task ? s.task.label : 'Waiting for the next command'],
+          };
+        case 'mother':
+        case 'father': {
+          const mother = id === 'mother';
+          const now = parentsAway
+            ? 'Resting indoors'
+            : doing === 'pray'
+              ? 'Praying with the family'
+              : s.task?.activity === 'visit' && s.mode !== 'idle'
+                ? 'Welcoming Ahmad’s daily visit'
+                : mother
+                  ? hour < 12 ? 'Reading Quran on the porch' : 'Resting on the porch'
+                  : 'Remembering Allah (dhikr) on the porch';
+          return { title: mother ? 'Ahmad’s mother' : 'Ahmad’s father', lines: [`Age ${Math.floor(age + (mother ? MOTHER_AGE_GAP : FATHER_AGE_GAP))}`, now, 'Ahmad visits them every day'] };
+        }
+        case 'cat':
+          return { title: 'The cat', lines: ['Follows Ahmad everywhere', 'Sits with him while he prays, sleeps by the door at night'] };
+        case 'hen':
+          return { title: 'A hen', lines: ['Pecks around the garden', 'Part of “be kind to all creatures”'] };
+        case 'sheep':
+          return { title: 'A sheep', lines: ['Grazes near the lawn'] };
+        case 'bird':
+          return { title: 'A garden bird', lines: ['Ahmad feeds the birds every afternoon', 'They gather around him when he does'] };
+      }
+      const m = world.family.members().find((x) => x.id === id);
+      if (!m || !m.born) return null;
+      const role = m.kind === 'wife' ? 'Ahmad’s wife' : id === 'son' ? 'Ahmad’s son' : 'Ahmad’s daughter';
+      return { title: m.name, lines: [`${role} · age ${Math.floor(m.age)}`, m.kind === 'wife' ? 'Prays behind Ahmad, plays with the children every evening' : m.age < 2 ? 'Still a baby, carried by Aisha' : m.age < 7 ? 'Loves the evening ball game' : 'Prays with the family'] };
+    };
+    const pick = (clientX: number, clientY: number) => {
+      const rect = svgHost.current?.getBoundingClientRect();
+      if (!rect || zoom.current.z > 0.02) return null;
+      const x = clientX - rect.left - rect.width / 2;
+      const y = clientY - rect.top - rect.height / 2;
+      let best: { id: string; depth: number } | null = null;
+      const p = new THREE.Vector3();
+      for (const c of world.pickables) {
+        let hidden = false;
+        for (let o: THREE.Object3D | null = c.obj; o; o = o.parent) if (o.userData.hidden) hidden = true;
+        if (hidden) continue;
+        c.obj.getWorldPosition(p);
+        const foot = toScreen(p);
+        const head = toScreen(p.clone().add(new THREE.Vector3(0, c.height * c.obj.scale.y, 0)));
+        const half = Math.max(16, (foot.y - head.y) * 0.35);
+        if (Math.abs(x - foot.x) < half && y > head.y - 12 && y < foot.y + 10 && (!best || foot.y > best.depth)) best = { id: c.id, depth: foot.y };
+      }
+      return best && describe(best.id) ? best.id : null;
+    };
+    api.current = { pick, describe, sound: world.sound, quality: () => ({ level: world.quality.level, fps: world.quality.fps, renderMs: world.quality.renderMs }) };
+  });
 
   return null;
 }
@@ -743,6 +948,8 @@ interface HudState {
   paused: boolean;
   zoom: number;
   inSpace: boolean;
+  season: string;
+  info: { title: string; lines: string[] } | null;
 }
 
 const SPEEDS = [1, 2, 4, 8, 16];
@@ -762,19 +969,44 @@ export function GardenWorld() {
   const zoom = useRef<ZoomState>({ z: 0, target: 0, azimuth: 0 });
   const simRef = useRef<Sim | null>(null);
   const doorRef = useRef<Station | null>(null);
+  const api = useRef<SceneApi | null>(null);
   const [hud, setHud] = useState<HudState | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  const pickedRef = useRef<string | null>(null);
+  pickedRef.current = picked;
+  const [hint, setHint] = useState(true);
+  const [soundOn, setSoundOn] = useState(false);
+  // On small screens the commands and book of deeds start folded away.
+  const [panels, setPanels] = useState(() => typeof window === 'undefined' || window.matchMedia('(min-width: 761px)').matches);
 
   const onStations = useMemo(
     () => (door: Station) => {
       doorRef.current = door;
-      if (!simRef.current) simRef.current = createSim(door);
+      if (!simRef.current) simRef.current = createSim(door, loadSaved());
     },
     [],
   );
 
+  // Keep his life in this browser, so a returning visitor continues it.
+  useEffect(() => {
+    const save = () => simRef.current && saveSim(simRef.current);
+    const id = setInterval(save, 3000);
+    window.addEventListener('pagehide', save);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener('pagehide', save);
+    };
+  }, []);
+
+  // The first-visit hint fades after a while or once the visitor zooms.
+  useEffect(() => {
+    const id = setTimeout(() => setHint(false), 9000);
+    return () => clearTimeout(id);
+  }, []);
+
   // Dev-only handle for debugging/testing, e.g. __ahmad.current.T += 24 * 10
   useEffect(() => {
-    if (import.meta.env.DEV) Object.assign(window, { __ahmad: simRef, __zoom: zoom });
+    if (import.meta.env.DEV) Object.assign(window, { __ahmad: simRef, __zoom: zoom, __api: api });
   }, []);
 
   // Refresh the HUD a few times a second from the simulation.
@@ -811,41 +1043,83 @@ export function GardenWorld() {
         paused: s.paused,
         zoom: zoom.current.target,
         inSpace: zoom.current.z > 0.08,
+        season: (() => {
+          const k = SEASONS[seasonIndex(seasonAt(s.dayIndex, h))];
+          return `${k.icon} ${k.name}`;
+        })(),
+        info: pickedRef.current ? (api.current?.describe(pickedRef.current) ?? null) : null,
       });
     }, 200);
     return () => clearInterval(id);
   }, []);
 
-  // Scroll to zoom between the garden and space; drag to turn around the solar system.
+  // Scroll or pinch to zoom between the garden and space; drag to turn around the solar
+  // system; tap someone in the garden to meet them.
   useEffect(() => {
     const el = wrapper.current!;
-    const onWheel = (e: WheelEvent) => {
-      if ((e.target as HTMLElement).closest('.hud')) return;
-      e.preventDefault();
+    const onHud = (e: Event) => !!(e.target as HTMLElement).closest('.hud, .info-card, .hint');
+    const zoomBy = (amount: number) => {
       const Z = zoom.current;
-      Z.target = THREE.MathUtils.clamp(Z.target + e.deltaY * 0.0012, 0, 1);
+      Z.target = THREE.MathUtils.clamp(Z.target + amount, 0, 1);
+      if (Z.target > 0) setHint(false);
     };
-    let drag: { x: number } | null = null;
+    const onWheel = (e: WheelEvent) => {
+      if (onHud(e)) return;
+      e.preventDefault();
+      zoomBy(e.deltaY * 0.0012);
+    };
+    const pointers = new Map<number, { x: number; y: number }>();
+    const spread = () => {
+      const [a, b] = [...pointers.values()];
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    };
+    let pinch: number | null = null;
+    let tap: { x: number; y: number; t: number } | null = null;
     const onDown = (e: PointerEvent) => {
-      if ((e.target as HTMLElement).closest('.hud') || zoom.current.z < 0.2) return;
-      drag = { x: e.clientX };
-      el.setPointerCapture(e.pointerId);
+      if (onHud(e)) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        /* pointer already gone */
+      }
+      tap = pointers.size === 1 ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
+      pinch = pointers.size === 2 ? spread() : null;
     };
     const onMove = (e: PointerEvent) => {
-      if (!drag) return;
-      zoom.current.azimuth -= (e.clientX - drag.x) * 0.006;
-      drag.x = e.clientX;
+      const prev = pointers.get(e.pointerId);
+      if (!prev) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 8) tap = null;
+      if (pointers.size >= 2) {
+        const d = spread();
+        if (pinch && d > 0) zoomBy(-Math.log(d / pinch) * 0.45); // fingers apart = closer
+        pinch = d;
+      } else if (zoom.current.z >= 0.2) {
+        zoom.current.azimuth -= (e.clientX - prev.x) * 0.006;
+      }
     };
-    const onUp = () => (drag = null);
+    const onUp = (e: PointerEvent) => {
+      if (!pointers.delete(e.pointerId)) return;
+      pinch = pointers.size === 2 ? spread() : null;
+      if (tap && pointers.size === 0 && performance.now() - tap.t < 500) {
+        const who = api.current?.pick(e.clientX, e.clientY) ?? null;
+        setPicked(who);
+        if (who) setHint(false);
+      }
+      tap = null;
+    };
     el.addEventListener('wheel', onWheel, { passive: false });
     el.addEventListener('pointerdown', onDown);
     el.addEventListener('pointermove', onMove);
     el.addEventListener('pointerup', onUp);
+    el.addEventListener('pointercancel', onUp);
     return () => {
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('pointerdown', onDown);
       el.removeEventListener('pointermove', onMove);
       el.removeEventListener('pointerup', onUp);
+      el.removeEventListener('pointercancel', onUp);
     };
   }, []);
   const goTo = (z: number) => (zoom.current.target = z);
@@ -853,11 +1127,20 @@ export function GardenWorld() {
   const setSpeed = (speed: number) => simRef.current && (simRef.current.speed = speed);
   const togglePause = () => simRef.current && (simRef.current.paused = !simRef.current.paused);
   const restart = () => {
-    if (doorRef.current) simRef.current = createSim(doorRef.current);
+    if (!doorRef.current) return;
+    simRef.current = createSim(doorRef.current);
+    saveSim(simRef.current);
+  };
+  const toggleSound = async () => {
+    const snd = api.current?.sound;
+    if (!snd) return;
+    if (snd.enabled) await snd.disable();
+    else await snd.enable();
+    setSoundOn(snd.enabled);
   };
 
   return (
-    <div className="garden-wrap" ref={wrapper}>
+    <div className={`garden-wrap${panels ? ' panels-open' : ''}`} ref={wrapper}>
       {/* Invisible: drives the frame loop and measures the view (kept outside the scaled stage). */}
       <Canvas orthographic camera={{ position: [10, 10, 10], zoom: 40, near: -100, far: 100 }}>
         <GardenScene
@@ -872,6 +1155,7 @@ export function GardenWorld() {
           svgHost={svgHost}
           fxHost={fxHost}
           onStations={onStations}
+          api={api}
         />
       </Canvas>
       {/* Space: starfield & Milky Way, the Sun and planets, labels. */}
@@ -905,7 +1189,11 @@ export function GardenWorld() {
               Father {hud.fatherAge} · Mother {hud.motherAge}
             </div>
             <div className="hud-row">{hud.family}</div>
+            <div className="hud-row">{hud.season} · one season each day</div>
             <div className="hud-activity">{hud.activity}</div>
+            <button className="panels-toggle" onClick={() => (setPanels((p) => !p), setHint(false))}>
+              {panels ? 'Hide panels' : '☰ Commands & deeds'}
+            </button>
           </div>
 
           <div className="hud hud-commands" hidden={hud.judgement}>
@@ -961,6 +1249,9 @@ export function GardenWorld() {
                 </button>
               ))}
               <button onClick={restart}>Restart</button>
+              <button className={soundOn ? 'active' : ''} onClick={toggleSound} title="Birdsong, crickets, rain and a chime at prayer times">
+                {soundOn ? '🔊 Sound on' : '🔇 Sound off'}
+              </button>
             </div>
             <div className="controls views">
               {(
@@ -977,10 +1268,30 @@ export function GardenWorld() {
             </div>
           </div>
 
+          {hint && !hud.inSpace && (
+            <div className="hint" onClick={() => setHint(false)}>
+              <b>Scroll or pinch</b> to fly out into space · <b>tap anyone</b> in the garden to meet them
+            </div>
+          )}
+
+          {hud.info && !hud.inSpace && (
+            <div className="info-card">
+              <button className="close" onClick={() => setPicked(null)} aria-label="Close">
+                ×
+              </button>
+              <div className="hud-title">{hud.info.title}</div>
+              {hud.info.lines.map((l) => (
+                <div key={l} className="hud-row">
+                  {l}
+                </div>
+              ))}
+            </div>
+          )}
+
           {hud.inSpace && (
             <div className="space-caption">
               The Earth turns once each day, so the garden faces the Sun at noon · the planets move with Ahmad's years (1.5 years each day) ·
-              scroll to zoom, drag to turn
+              scroll or pinch to zoom, drag to turn
             </div>
           )}
 

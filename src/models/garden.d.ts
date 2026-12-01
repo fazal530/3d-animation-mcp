@@ -23,6 +23,7 @@ export declare function createGarden(): {
   parentSeats: (Station & { yaw: number })[];
   birds: Group[];
   trees: Group[];
+  flowerBed: Group;
   flowers: Group[];
   windowMat: MeshLambertMaterial;
 };

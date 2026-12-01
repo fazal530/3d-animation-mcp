@@ -1,4 +1,8 @@
-# 3D → SVG Studio
+# 3D → SVG Studio · Ahmad's Garden
+
+**▶ Live: [fazal530.github.io/3d-animation-mcp](https://fazal530.github.io/3d-animation-mcp/)**
+
+![From Ahmad's garden out to the solar system](docs/garden-to-space.gif)
 
 Animate a real 3D scene, export any frame to editable SVG, then edit and animate that SVG.
 
@@ -76,7 +80,18 @@ The **Ahmad's Garden** tab (default) is a living isometric world rendered entire
   hens that wander and peck, sheep that graze and lie down at night, butterflies over the flowers by day,
   fireflies at night, a fish that leaps from the pond with ripples, trees swaying in the wind,
   drifting clouds, bird flocks crossing the sky, and rain on some afternoons (darker sky, ripples on the pond).
-- Controls: pause, 1×–16× speed, restart.
+- **Controls:**
+  - Pause, 1×–16× speed and restart.
+  - 🔇/🔊 Sound.
+  - Scroll or pinch to zoom.
+  - Tap or click anyone (family, parents, cat, hens, sheep, birds) for an info card.
+  - On phones the commands panel folds behind a "☰ Commands & deeds" button.
+- **Seasons** (`src/garden/seasons.ts`): each game day is one season (spring blossom, summer, autumn leaves, then winter snow), changing overnight. Rainy winter afternoons bring snow instead of rain.
+- **Sound** (`src/garden/sound.ts`): everything is synthesised with the Web Audio API, so there are no audio files. It plays birdsong by day, crickets at night, rain and wind, and a soft chime when each prayer begins. It is off until you turn it on.
+- **Saved progress:** his life (age, book of deeds and speed) is kept in the browser's `localStorage`. A returning visitor continues the next morning. **Restart** begins a new life.
+- **Performance:**
+  - Objects that never move (ground, houses, bench, rocks) are drawn once and reused until the light changes. Out-of-date ones are redrawn a few per frame, oldest first, and swaying trees and flowers every few frames.
+  - On slow devices the shadow blur is switched off, and if drawing still takes over 30 ms, the garden is drawn every other frame while the simulation keeps running.
 
 - **Realism (all still SVG)** (`src/garden/realism.ts`):
   - Soft sun shadows that follow the sun: one blurred outline per object, made from its vertices projected onto the ground and clipped to the garden, plus darker contact shadows under feet.

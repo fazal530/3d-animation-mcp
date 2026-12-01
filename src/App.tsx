@@ -24,7 +24,7 @@ export function App() {
   };
 
   return (
-    <div className="app">
+    <div className={`app${view === 'garden' ? ' garden-view' : ''}`}>
       <header>
         <h1>3D → SVG Studio</h1>
         <p>Three.js · React Three Fiber · GSAP · SVGRenderer · SVG.js</p>

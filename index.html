@@ -3,10 +3,30 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>3D → SVG Studio</title>
+    <title>Ahmad's Garden — a 3D life simulation drawn in SVG</title>
+    <meta name="description" content="A good man in a garden follows the commands of his Lord — prayer, Quran, his parents, his family — as the years pass. Zoom out and the garden is a spot on a turning Earth in a real solar system. Three.js + SVG." />
+    <meta name="theme-color" content="#0b0c10" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Ahmad's Garden — a 3D life simulation drawn in SVG" />
+    <meta property="og:description" content="Prayer, Quran, parents, family, day and night, seasons — then zoom out to a turning Earth and the whole solar system. Built with Three.js, React Three Fiber, SVGRenderer, SVG.js and GSAP." />
+    <meta property="og:url" content="https://fazal530.github.io/3d-animation-mcp/" />
+    <meta property="og:image" content="https://fazal530.github.io/3d-animation-mcp/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://fazal530.github.io/3d-animation-mcp/og.png" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8C%BF%3C/text%3E%3C/svg%3E" />
+    <style>
+      .splash { position: fixed; inset: 0; display: grid; place-items: center; background: #0b0c10; color: #e6e8ee; font: 15px ui-sans-serif, system-ui, sans-serif; }
+      .splash div { text-align: center; }
+      .splash b { display: block; font-size: 22px; color: #e6c35c; margin-bottom: 6px; }
+      .splash i { display: inline-block; width: 8px; height: 8px; margin: 10px 3px 0; border-radius: 50%; background: #5fd08f; animation: splash 1s infinite alternate; }
+      .splash i:nth-child(3) { animation-delay: 0.2s; } .splash i:nth-child(4) { animation-delay: 0.4s; }
+      @keyframes splash { to { opacity: 0.2; } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div class="splash"><div><b>🌿 Ahmad's Garden</b>Planting the garden…<br /><i></i><i></i><i></i></div></div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

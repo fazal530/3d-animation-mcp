@@ -25,6 +25,8 @@ export interface AmbientContext {
   daylight: number;
   /** 0 = dry, 1 = full rain. */
   rain: number;
+  /** Winter: rain falls as snow, no butterflies. */
+  snow?: boolean;
   ahmad: { x: number; z: number; yaw: number; hidden: boolean; activity?: string };
 }
 
@@ -153,6 +155,7 @@ export function createAmbient() {
 
   let clock = 0;
   let rainClock = 0;
+  let rainClockAll = 0;
 
   // --- 2D sky: clouds, a flock of birds; effects: rain ---
   let sky: {
@@ -244,16 +247,20 @@ export function createAmbient() {
     });
 
     // Rain streaks (real time so they look like rain at any game speed).
+    // In winter the same drops fall slowly and drift as snowflakes.
+    const snow = !!ctx.snow;
     sky.rain.lines.forEach((l, i) => {
       const d = sky!.rain.drops[i];
-      d.y += 900 * ctx.realDt;
-      d.x -= 120 * ctx.realDt;
+      d.y += (snow ? 70 + d.len * 3 : 900) * ctx.realDt;
+      d.x -= (snow ? Math.sin(rainClockAll * 1.3 + i) * 30 : 120) * ctx.realDt;
       if (d.y > h / 2) {
         d.y = -h / 2 - rand(0, 80);
         d.x = rand(-w / 2, w / 2 + 100);
       }
-      l.plot(d.x, d.y, d.x - d.len * 0.13, d.y + d.len).opacity(ctx.rain * 0.8);
+      if (snow) l.plot(d.x, d.y, d.x + 0.1, d.y + 0.1).stroke({ width: 2.5 + (i % 3) }).opacity(ctx.rain * 0.95);
+      else l.plot(d.x, d.y, d.x - d.len * 0.13, d.y + d.len).stroke({ width: 1.4 }).opacity(ctx.rain * 0.8);
     });
+    rainClockAll += ctx.realDt;
   }
 
   function update(ctx: AmbientContext, trees: THREE.Object3D[]) {
@@ -300,7 +307,7 @@ export function createAmbient() {
     cat.root.rotation.y = catState.yaw;
 
     // Butterflies: daytime only, not in the rain.
-    butterflies.userData.hidden = ctx.daylight < 0.45 || ctx.rain > 0.3;
+    butterflies.userData.hidden = ctx.daylight < 0.45 || ctx.rain > 0.3 || !!ctx.snow;
     bflies.forEach((b, i) => {
       const k = t * (0.55 + i * 0.12) + i * 1.7;
       const x = Math.sin(k) * 1.3;
@@ -347,7 +354,7 @@ export function createAmbient() {
     fish.root.userData.hidden = jump.t < 0;
 
     // Rain also drops ripples on the pond.
-    if (ctx.rain > 0.3) {
+    if (ctx.rain > 0.3 && !ctx.snow) {
       rainClock += ctx.realDt;
       if (rainClock > 0.25) {
         rainClock = 0;
@@ -383,6 +390,8 @@ export function createAmbient() {
     /** Animals that cast shadows (each butterfly on its own). */
     shadowCasters: [...hens.map((h) => h.c.root), ...sheep.map((s) => s.c.root), cat.root, ...butterflies.children] as THREE.Object3D[],
     fireflies: fireflies.children as THREE.Object3D[],
+    /** Animals that can be tapped for the info card. */
+    creatures: { cat: cat.root, hens: hens.map((h) => h.c.root), sheep: sheep.map((s) => s.c.root) },
     initSky,
     resize,
     update,

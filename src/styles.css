@@ -23,6 +23,7 @@ body { background: var(--bg); color: var(--text); }
 }
 @media (max-width: 900px) {
   .app { grid-template-columns: 1fr; grid-template-rows: auto 1fr 1fr; }
+  .app.garden-view { grid-template-rows: auto 1fr; }
 }
 
 header { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 16px; }
@@ -144,3 +145,47 @@ path.is-selected { stroke: #ffffff !important; stroke-width: 1.5px !important; }
 .judgement-total { font-size: 20px; font-weight: 800; color: #1f8f55; margin: 12px 0; }
 .judgement-card blockquote { margin: 0 0 16px; font-style: italic; color: #4a4030; }
 .judgement-card cite { display: block; font-style: normal; color: #8f8470; font-size: 12px; margin-top: 4px; }
+
+/* --- Hint, info card, panels toggle -------------------------------------- */
+.hint {
+  position: absolute; z-index: 2; left: 50%; top: 14px; transform: translateX(-50%);
+  max-width: calc(100% - 24px); text-align: center;
+  background: rgba(15, 18, 28, 0.82); color: #f3f1ea; font-size: 13px;
+  padding: 8px 14px; border-radius: 99px; border: 1px solid rgba(230, 195, 92, 0.5);
+  cursor: pointer; animation: hint-in 0.6s ease-out both;
+}
+.hint b { color: #e6c35c; }
+@keyframes hint-in { from { opacity: 0; transform: translate(-50%, -8px); } }
+
+.info-card {
+  position: absolute; z-index: 2; left: 50%; top: 60px; transform: translateX(-50%);
+  min-width: 220px; max-width: calc(100% - 24px);
+  background: rgba(255, 250, 240, 0.96); color: #2b2416; border-radius: 12px;
+  padding: 10px 34px 10px 14px; font-size: 13px; line-height: 1.45;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+}
+.info-card .hud-title { color: #a2741c; font-size: 12px; }
+.info-card .hud-row { color: #4a4030; }
+.info-card .close { position: absolute; top: 4px; right: 4px; padding: 0 8px; font-size: 18px; line-height: 1.4; background: none; border: none; color: #8f8470; }
+
+.panels-toggle { display: none; margin-top: 8px; padding: 4px 10px; font-size: 12px; }
+
+/* --- Small screens: compact HUD, panels folded behind a button ----------- */
+@media (max-width: 760px) {
+  .app { padding: 6px; gap: 6px; }
+  header { flex-wrap: wrap; gap: 4px 12px; }
+  header p { display: none; }
+  .hud { font-size: 11px; padding: 8px 10px; }
+  .hud-big { font-size: 16px; }
+  .hud-status { top: 8px; left: 8px; min-width: 0; max-width: calc(100% - 16px); }
+  .panels-toggle { display: inline-block; }
+  .hud-commands, .hud-deeds { display: none; }
+  .panels-open .hud-commands { display: block; top: auto; bottom: 150px; right: 8px; left: 8px; width: auto; }
+  .panels-open .hud-commands li { grid-template-columns: 52px 1fr auto; }
+  .panels-open .hud-deeds { display: none; }
+  .hud-bottom { bottom: 8px; width: calc(100% - 16px); }
+  .controls button { padding: 5px 8px; }
+  .hint { top: auto; bottom: 160px; border-radius: 12px; }
+  .info-card { top: auto; bottom: 160px; }
+  .space-caption { top: auto; bottom: 150px; font-size: 11px; }
+}

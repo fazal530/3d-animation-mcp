@@ -74,17 +74,12 @@ const pathOf = (pts: { x: number; y: number }[]) =>
 export function createShadows() {
   const casters: Caster[] = [];
 
-  // Shared <defs> live in their own tiny SVG, because SVGRenderer.clear() empties the world SVG.
-  const defs = document.createElementNS(SVG_NS, 'svg');
-  defs.setAttribute('width', '0');
-  defs.setAttribute('height', '0');
-  defs.style.position = 'absolute';
+  // Filters and the ground clip; the caller puts this <defs> into the world SVG.
+  const defs = document.createElementNS(SVG_NS, 'defs');
   defs.innerHTML = `
-    <defs>
       <filter id="shadow-soft" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="2.2"/></filter>
       <filter id="shadow-contact" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.6"/></filter>
-      <clipPath id="ground-clip" clipPathUnits="userSpaceOnUse"><path/></clipPath>
-    </defs>`;
+      <clipPath id="ground-clip" clipPathUnits="userSpaceOnUse"><path/></clipPath>`;
   const clipPath = defs.querySelector('#ground-clip path') as SVGPathElement;
 
   const layer = document.createElementNS(SVG_NS, 'g');
@@ -96,6 +91,10 @@ export function createShadows() {
   layer.setAttribute('clip-path', 'url(#ground-clip)');
   const softPaths: SVGPathElement[] = [];
   const contactPaths: SVGPathElement[] = [];
+  /** Only touches the DOM when a value really changed (unchanged areas are not repainted). */
+  const setIf = (el: Element, name: string, value: string) => {
+    if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+  };
   const pathAt = (list: SVGPathElement[], parent: SVGGElement, i: number) => {
     if (!list[i]) {
       list[i] = document.createElementNS(SVG_NS, 'path');
@@ -124,11 +123,10 @@ export function createShadows() {
   };
 
   /**
-   * Draw this frame's shadows into the world SVG at the current position (call after the ground passes).
+   * Update this frame's shadows; returns the layer to place in the world SVG after the ground.
    * `light` points from the scene toward the sun or moon.
    */
   function draw(
-    svg: SVGElement,
     camera: THREE.Camera,
     w: number,
     h: number,
@@ -138,7 +136,7 @@ export function createShadows() {
     /** Ground outline (x, z corners) — shadows are clipped to it so they never fall onto the sky. */
     ground: [number, number][],
   ) {
-    clipPath.setAttribute('d', pathOf(ground.map(([x, z]) => screen(tmp.set(x, 0, z), camera, w, h))));
+    setIf(clipPath, 'd', pathOf(ground.map(([x, z]) => screen(tmp.set(x, 0, z), camera, w, h))));
     // Keep shadows a believable length when the sun is low.
     const L = light.clone();
     L.y = Math.max(L.y, 0.42 * Math.hypot(L.x, L.z) + 0.25);
@@ -160,7 +158,7 @@ export function createShadows() {
           pts.push(screen(tmp, camera, w, h));
         }
       }
-      if (pts.length >= 3) pathAt(softPaths, soft, si++).setAttribute('d', pathOf(hull(pts)));
+      if (pts.length >= 3) setIf(pathAt(softPaths, soft, si++), 'd', pathOf(hull(pts)));
 
       if (c.contact > 0) {
         const base = c.root.getWorldPosition(new THREE.Vector3());
@@ -169,20 +167,23 @@ export function createShadows() {
           const a = (k / 10) * Math.PI * 2;
           return screen(tmp.set(base.x + Math.cos(a) * r, 0.01, base.z + Math.sin(a) * r), camera, w, h);
         });
-        pathAt(contactPaths, contact, ci++).setAttribute('d', pathOf(ring));
+        setIf(pathAt(contactPaths, contact, ci++), 'd', pathOf(ring));
       }
     }
-    for (let i = si; i < softPaths.length; i++) softPaths[i].setAttribute('d', '');
-    for (let i = ci; i < contactPaths.length; i++) contactPaths[i].setAttribute('d', '');
-    soft.setAttribute('opacity', softOpacity.toFixed(3));
-    contact.setAttribute('opacity', contactOpacity.toFixed(3));
-    svg.appendChild(layer);
+    for (let i = si; i < softPaths.length; i++) setIf(softPaths[i], 'd', '');
+    for (let i = ci; i < contactPaths.length; i++) setIf(contactPaths[i], 'd', '');
+    setIf(soft, 'opacity', softOpacity.toFixed(2));
+    setIf(contact, 'opacity', contactOpacity.toFixed(2));
+    return layer;
   }
 
   /** Blur is the costliest part of the shadows; it is turned off when the frame rate drops. */
   function setBlur(on: boolean) {
-    soft.setAttribute('filter', on ? 'url(#shadow-soft)' : '');
-    contact.setAttribute('filter', on ? 'url(#shadow-contact)' : '');
+    // (An empty filter attribute is invalid and can stop the group from being painted.)
+    if (on) soft.setAttribute('filter', 'url(#shadow-soft)');
+    else soft.removeAttribute('filter');
+    if (on) contact.setAttribute('filter', 'url(#shadow-contact)');
+    else contact.removeAttribute('filter');
   }
 
   return { add, draw, setBlur, defs };

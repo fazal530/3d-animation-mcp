@@ -153,6 +153,33 @@ const clock = (T: number) => {
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 };
 
+/** Puts `node` at position `at.cursor` inside `parent` (only touching the DOM if it is not already there). */
+function placeAt(parent: Element, node: Node, at: { cursor: number }) {
+  const here = parent.childNodes[at.cursor];
+  if (here !== node) parent.insertBefore(node, here ?? null);
+  at.cursor++;
+}
+/**
+ * Makes a renderer path skip attribute writes that change nothing (so the browser does not
+ * repaint it), and adds a stroke in the fill colour, which hides hairline seams between faces.
+ */
+function guardPath(el: SVGElement & { guarded?: boolean }) {
+  const set = el.setAttribute.bind(el);
+  el.guarded = true;
+  el.setAttribute = (name: string, value: string) => {
+    if (name === 'style') {
+      const fill = /fill:([^;]+)/.exec(value);
+      if (fill) value = `${value};stroke:${fill[1]}`;
+    }
+    if (el.getAttribute(name) !== value) set(name, value);
+  };
+}
+
+/** Removes whatever is left after the cursor. */
+function trimAfter(parent: Element, at: { cursor: number }) {
+  while (parent.childNodes.length > at.cursor) parent.lastChild!.remove();
+}
+
 const shortestAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const smooth = (e0: number, e1: number, x: number): number => {
   const t = THREE.MathUtils.clamp((x - e0) / (e1 - e0), 0, 1);
@@ -251,9 +278,8 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
     // Per-face colour variation (every scene mesh, so shared materials stay consistent).
     garden.ground.forEach((g, i) => varyColors(g, i === 1 ? 0.045 : 0.05, 11 + i));
     garden.props.forEach((p, i) => varyColors(p, 0.07, 101 + i));
-    life.props.filter((o) => !life.fireflies.includes(o.children[0])).forEach((p, i) => varyColors(p, 0.05, 301 + i));
-    [ahmad, mother, father].forEach((h, i) => varyColors(h.root, 0.03, 501 + i));
-    family.props.forEach((p, i) => varyColors(p, 0.03, 601 + i));
+    // Moving people and animals keep plain colours: flat faces then merge into fewer paths,
+    // which matters because they are redrawn every frame.
 
     // Soft sun shadows for everything that stands on the ground.
     const shadows = createShadows();
@@ -288,7 +314,13 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
       ...garden.birds.map((obj) => ({ id: 'bird', obj, height: 0.4 })),
     ];
 
-    return { garden, ahmad, parents, family, speakers, sun, ambient, skyFill, bounce, shadows, birdHomes, life, space, seasons, sound, passKind, quality, pickables, cache: new Map<THREE.Object3D, { g: SVGGElement; key: string; frame: number }>() };
+    return { garden, ahmad, parents, family, speakers, sun, ambient, skyFill, bounce, shadows, birdHomes, life, space, seasons, sound, passKind, quality, pickables,
+      cache: new Map<THREE.Object3D, { g: SVGGElement; key: string; frame: number }>(),
+      groups: new Map<THREE.Object3D, SVGGElement>(),
+      renderers: new Map<THREE.Object3D, SVGRenderer>(),
+      scratch: document.createElementNS('http://www.w3.org/2000/svg', 'g'),
+      last: { haze: '', sky: '', stars: 1 },
+    };
   }, []);
 
   useEffect(() => onStations(world.garden.stations.door), [world, onStations]);
@@ -302,13 +334,28 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
   }, [world, scene]);
 
   // SVGRenderer for the world; SVG.js for the sky (behind) and effects (in front).
-  const renderer = useMemo(() => {
-    const r = new SVGRenderer();
-    r.setQuality('high');
-    r.setPrecision(1);
-    r.autoClear = false;
-    r.domElement.classList.add('world-svg');
-    return r;
+  // The renderer draws into whichever group `sink` points at (it never touches the page
+  // directly). Every render pass keeps its own <g> in the visible SVG, and nodes are only
+  // moved when they are out of place, so unchanged parts of the garden are not repainted.
+  // Moving objects each get their own renderer, so their path nodes stay theirs from frame to
+  // frame; still objects share one and keep copies.
+  const { renderer, view, sink, makeRenderer } = useMemo(() => {
+    const sink = { target: null as unknown as Element, cursor: 0 };
+    const makeRenderer = () => {
+      const r = new SVGRenderer();
+      r.setQuality('high');
+      r.setPrecision(1);
+      r.autoClear = false;
+      r.domElement.appendChild = <T extends Node>(n: T) => {
+        if (!(n as unknown as { guarded?: boolean }).guarded) guardPath(n as unknown as SVGElement);
+        placeAt(sink.target, n, sink);
+        return n;
+      };
+      return r;
+    };
+    const view = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    view.classList.add('world-svg');
+    return { renderer: makeRenderer(), view, sink, makeRenderer };
   }, []);
 
   const sky = useRef<{ draw: Svg; sun: G; moon: G; stars: Circle[]; moonShade: Circle } | null>(null);
@@ -316,7 +363,7 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
   const fx = useRef<Svg | null>(null);
 
   useEffect(() => {
-    svgHost.current!.appendChild(renderer.domElement);
+    svgHost.current!.appendChild(view);
     const skyDraw = SVG().addTo(skyHost.current!).size('100%', '100%');
     const stars = Array.from({ length: 70 }, () => skyDraw.circle(Math.random() * 2 + 1).fill('#ffffff'));
     const sun = skyDraw.group();
@@ -333,7 +380,6 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
     sky.current = { draw: skyDraw, sun, moon, stars, moonShade };
     fx.current = SVG().addTo(fxHost.current!).size('100%', '100%');
     world.life.initSky(skyDraw, fx.current); // clouds over the sun/moon, rain in front of the world
-    svgHost.current!.appendChild(world.shadows.defs);
     // Soft glow around each firefly.
     const glow = fx.current.gradient('radial', (add) => {
       add.stop(0, '#fff3a0', 0.85);
@@ -344,16 +390,19 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
     world.space.mount(spaceHosts.back.current!, spaceHosts.world.current!, spaceHosts.front.current!);
     return () => {
       Object.values(world.space.dom).forEach((el) => el.remove());
-      world.shadows.defs.remove();
-      renderer.domElement.remove();
+      view.remove();
       skyDraw.remove();
       fx.current?.remove();
     };
-  }, [renderer, svgHost, skyHost, fxHost, world, spaceHosts]);
+  }, [view, svgHost, skyHost, fxHost, world, spaceHosts]);
 
   // Fit view + scatter stars across the sky.
   useEffect(() => {
     renderer.setSize(size.width, size.height);
+    world.renderers.forEach((r) => r.setSize(size.width, size.height));
+    view.setAttribute('viewBox', `${-size.width / 2} ${-size.height / 2} ${size.width} ${size.height}`);
+    view.setAttribute('width', String(size.width));
+    view.setAttribute('height', String(size.height));
     fx.current?.viewbox(-size.width / 2, -size.height / 2, size.width, size.height);
     sky.current?.draw.viewbox(-size.width / 2, -size.height / 2, size.width, size.height);
     sky.current?.stars.forEach((s) => s.center((Math.random() - 0.5) * size.width, -size.height / 2 + Math.random() * size.height * 0.55));
@@ -363,7 +412,7 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
     // Portrait screens (phones) crop the garden's empty corners a little to show it larger.
     cam.zoom = Math.min(size.width / (size.height > size.width ? 19 : 22.5), size.height / 15.5);
     cam.updateProjectionMatrix();
-  }, [size, camera, renderer, world]);
+  }, [size, camera, renderer, view, world]);
 
   // --- Speech bubbles & "+1 good deed" (SVG.js + GSAP) ---
   const toScreen = (v: THREE.Vector3) => {
@@ -698,13 +747,15 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
     if (haze.current) {
       const c = L.sky;
       const rgb = `${Math.round(c.r * 255)},${Math.round(c.g * 255)},${Math.round(c.b * 255)}`;
-      haze.current.style.background = `linear-gradient(to bottom, rgba(${rgb},${(0.28 + 0.2 * rain).toFixed(2)}) 0%, rgba(${rgb},0.08) 45%, rgba(${rgb},0) 70%)`;
+      const bg = `linear-gradient(to bottom, rgba(${rgb},${(0.28 + 0.2 * rain).toFixed(2)}) 0%, rgba(${rgb},0.08) 45%, rgba(${rgb},0) 70%)`;
+      if (world.last.haze !== bg) haze.current.style.background = world.last.haze = bg;
     }
     garden.windowMat.color.copy(WINDOW_DAY).lerp(WINDOW_NIGHT, 1 - L.daylight);
     garden.windowMat.emissive.copy(WINDOW_NIGHT).multiplyScalar((1 - L.daylight) * 0.6);
 
     // Sky behind the world (wrapper background + SVG.js sun, moon, stars).
-    if (wrapper.current) wrapper.current.style.background = `#${L.sky.getHexString()}`;
+    const skyHex = `#${L.sky.getHexString()}`;
+    if (wrapper.current && world.last.sky !== skyHex) wrapper.current.style.background = world.last.sky = skyHex;
     const sk = sky.current;
     if (sk) {
       const w = size.width;
@@ -719,7 +770,8 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
       const off = (ph <= 0.5 ? -1 : 1) * 4 * 22 * (ph <= 0.5 ? ph : 1 - ph);
       sk.moonShade.center(off, 0).fill(`#${L.sky.getHexString()}`);
       const starOpacity = judgement ? 0 : 1 - L.daylight;
-      sk.stars.forEach((st, i) => st.opacity(starOpacity * (0.5 + 0.5 * Math.sin(t * 2 + i * 1.7))));
+      if (starOpacity > 0 || world.last.stars > 0) sk.stars.forEach((st, i) => st.opacity(starOpacity * (0.5 + 0.5 * Math.sin(t * 2 + i * 1.7))));
+      world.last.stars = starOpacity;
     }
 
     // Everything that lives around Ahmad: animals, insects, fish, wind, clouds, rain.
@@ -790,6 +842,7 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
       if (level !== Q.level) {
         Q.level = level;
         world.shadows.setBlur(level === 0);
+        view.classList.toggle('lite', level > 0); // no seam-hiding outlines
       }
     }
     if (Q.level >= 2 && Q.frame % 2) return;
@@ -804,7 +857,6 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
       .map((x) => x.o);
     const groundPasses = [...garden.ground, ...world.life.ground];
     const passes = [...groundPasses, ...props];
-    const svg = renderer.domElement;
     // Anything that changes how still objects look: light, season, window glow, view size.
     const lightKey = [
       sun.color.getHexString(), sun.intensity.toFixed(2), sun.position.x.toFixed(2), sun.position.y.toFixed(2),
@@ -812,47 +864,65 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
       world.bounce.intensity.toFixed(2), garden.windowMat.color.getHexString(), seasonKey, size.width, size.height,
     ].join('|');
     // Out-of-date still objects are redrawn a few per frame, oldest first (spreads the work out).
-    if (import.meta.env.DEV && (window as { __nocache?: boolean }).__nocache) world.cache.clear();
     const stale = [...world.cache].filter(([o, c]) => c.key !== lightKey || (world.passKind.get(o) === 'slow' && Q.frame - c.frame >= 4));
     const redraw = new Set(stale.sort((a, b) => a[1].frame - b[1].frame).slice(0, 4).map(([o]) => o));
-    const renderPass = (pass: THREE.Object3D) => {
-      if (pass.userData.hidden) return;
-      const kind = world.passKind.get(pass);
-      let cached = kind ? world.cache.get(pass) : undefined;
-      if (cached && !redraw.has(pass)) return void svg.appendChild(cached.g);
-      const before = svg.childNodes.length;
+    const top = { cursor: 0 };
+    // Shadow filters and the ground clip live inside this SVG: Chrome does not repaint a group
+    // whose clip-path points into another SVG element when the group's contents change.
+    placeAt(view, world.shadows.defs, top);
+    const draw = (pass: THREE.Object3D, into: Element, r: SVGRenderer) => {
+      sink.target = into;
+      sink.cursor = 0;
       for (const o of passes) o.visible = o === pass;
-      renderer.render(state.scene, state.camera);
-      if (!kind) return;
-      // Keep a copy of this pass's paths (the renderer reuses its own path nodes every frame).
-      if (!cached) {
-        cached = { g: document.createElementNS('http://www.w3.org/2000/svg', 'g'), key: '', frame: 0 };
-        world.cache.set(pass, cached);
-      }
-      const nodes = Array.from(svg.childNodes).slice(before) as SVGElement[];
-      cached.g.replaceChildren(
-        ...nodes.map((n) => {
-          const copy = n.cloneNode() as SVGElement;
-          copy.style.stroke = copy.style.fill;
-          n.remove();
-          return copy;
-        }),
-      );
-      cached.key = lightKey;
-      cached.frame = Q.frame;
-      svg.appendChild(cached.g);
+      r.clear(); // resets its path counter (its own element is always empty)
+      r.render(state.scene, state.camera);
+      trimAfter(into, sink);
     };
-    renderer.clear();
-    renderer.domElement.style.backgroundColor = 'transparent';
+    const renderPass = (pass: THREE.Object3D) => {
+      const kind = world.passKind.get(pass);
+      let g = kind ? world.cache.get(pass)?.g : world.groups.get(pass);
+      if (pass.userData.hidden) {
+        if (g) g.style.display = 'none';
+        if (g) placeAt(view, g, top);
+        return;
+      }
+      if (kind) {
+        // Still object: draw into scratch, keep a copy (the renderer reuses its path nodes).
+        let cached = world.cache.get(pass);
+        if (!cached || redraw.has(pass)) {
+          draw(pass, world.scratch, renderer);
+          cached ??= { g: document.createElementNS('http://www.w3.org/2000/svg', 'g'), key: '', frame: 0 };
+          world.cache.set(pass, cached);
+          cached.g.replaceChildren(
+            ...Array.from(world.scratch.childNodes, (n) => n.cloneNode()),
+          );
+          cached.key = lightKey;
+          cached.frame = Q.frame;
+        }
+        g = cached.g;
+      } else {
+        if (!g) {
+          g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+          world.groups.set(pass, g);
+        }
+        let r = world.renderers.get(pass);
+        if (!r) {
+          r = makeRenderer();
+          r.setSize(size.width, size.height);
+          world.renderers.set(pass, r);
+        }
+        draw(pass, g, r);
+      }
+      if (g.style.display) g.style.display = '';
+      placeAt(view, g, top);
+    };
     groundPasses.forEach(renderPass);
     state.scene.updateMatrixWorld();
     const shade = (sunUp ? 0.1 + 0.26 * L.daylight : 0.07) * (1 - 0.65 * rain);
-    world.shadows.draw(renderer.domElement, state.camera, size.width, size.height, sun.position.clone().normalize(), judgement ? 0.12 : shade, judgement ? 0.25 : 0.16 + shade * 0.7, GROUND_OUTLINE);
+    const shadowLayer = world.shadows.draw(state.camera, size.width, size.height, sun.position.clone().normalize(), judgement ? 0.12 : shade, judgement ? 0.25 : 0.16 + shade * 0.7, GROUND_OUTLINE);
+    placeAt(view, shadowLayer, top);
     props.forEach(renderPass);
-    for (const node of svg.children) {
-      const el = node as SVGElement;
-      if (el.tagName === 'path') el.style.stroke = el.style.fill;
-    }
+    trimAfter(view, top);
     Q.renderMs = THREE.MathUtils.lerp(Q.renderMs, performance.now() - renderStart, 0.1);
   }, 1);
 
@@ -953,6 +1023,16 @@ interface HudState {
 }
 
 const SPEEDS = [1, 2, 4, 8, 16];
+
+/** The frame loop runs on React Three Fiber, which needs WebGL even though the picture is SVG. */
+const hasWebGL = (() => {
+  try {
+    const c = document.createElement('canvas');
+    return !!(c.getContext('webgl2') || c.getContext('webgl'));
+  } catch {
+    return false;
+  }
+})();
 
 export function GardenWorld() {
   const wrapper = useRef<HTMLDivElement>(null);
@@ -1138,6 +1218,17 @@ export function GardenWorld() {
     else await snd.enable();
     setSoundOn(snd.enabled);
   };
+
+  if (!hasWebGL)
+    return (
+      <div className="garden-wrap no-webgl">
+        <p>
+          Ahmad's Garden needs WebGL, which is turned off or unavailable in this browser.
+          <br />
+          Try another browser, or enable hardware acceleration in your browser settings.
+        </p>
+      </div>
+    );
 
   return (
     <div className={`garden-wrap${panels ? ' panels-open' : ''}`} ref={wrapper}>

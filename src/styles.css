@@ -95,6 +95,7 @@ path.is-selected { stroke: #ffffff !important; stroke-width: 1.5px !important; }
 .garden-layer { position: absolute; inset: 0; pointer-events: none; }
 .garden-layer > svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .world-svg path { stroke-width: 0.8px; stroke-linejoin: round; }
+.world-svg.lite path { stroke: none !important; }
 .garden-layer.vignette { background: radial-gradient(ellipse at 50% 55%, transparent 55%, rgba(10, 14, 30, 0.22) 100%); }
 .garden-layer.grain {
   opacity: 0.07;
@@ -189,3 +190,4 @@ path.is-selected { stroke: #ffffff !important; stroke-width: 1.5px !important; }
   .info-card { top: auto; bottom: 160px; }
   .space-caption { top: auto; bottom: 150px; font-size: 11px; }
 }
+.garden-wrap.no-webgl { display: grid; place-items: center; text-align: center; color: #c9c6bd; padding: 24px; line-height: 1.6; }

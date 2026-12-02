@@ -60,11 +60,11 @@ export function createHuman(colors = HUMAN_COLORS, { style = 'man' } = {}) {
     const hip = new THREE.Group();
     hip.position.z = 0.12 * side;
     pelvis.add(hip);
-    addPart(hip, new THREE.CylinderGeometry(0.12, 0.1, THIGH, 6), TROUSERS, [0, -THIGH / 2, 0]);
+    addPart(hip, new THREE.CylinderGeometry(0.12, 0.1, THIGH, 6, 1, true), TROUSERS, [0, -THIGH / 2, 0]);
     const knee = new THREE.Group();
     knee.position.y = -THIGH;
     hip.add(knee);
-    addPart(knee, new THREE.CylinderGeometry(0.1, 0.085, SHIN, 6), TROUSERS, [0, -SHIN / 2, 0]);
+    addPart(knee, new THREE.CylinderGeometry(0.1, 0.085, SHIN, 6, 1, true), TROUSERS, [0, -SHIN / 2, 0]);
     addPart(knee, new THREE.BoxGeometry(0.26, 0.07, 0.13), SHOES, [0.06, -SHIN - 0.0, 0]);
     legs.push({ hip, knee, side });
   }
@@ -74,7 +74,7 @@ export function createHuman(colors = HUMAN_COLORS, { style = 'man' } = {}) {
   if (woman) {
     skirt = new THREE.Group();
     pelvis.add(skirt);
-    addPart(skirt, new THREE.CylinderGeometry(0.3, 0.42, 0.78, 8), TUNIC, [0, -0.39, 0], { scale: [0.85, 1, 1] });
+    addPart(skirt, new THREE.CylinderGeometry(0.3, 0.42, 0.78, 8, 1, true), TUNIC, [0, -0.39, 0], { scale: [0.85, 1, 1] });
   }
 
   // Torso pivots at the pelvis so he can bow and prostrate.
@@ -91,7 +91,7 @@ export function createHuman(colors = HUMAN_COLORS, { style = 'man' } = {}) {
     const shoulder = new THREE.Group();
     shoulder.position.set(0, 0.64, 0.3 * side);
     torso.add(shoulder);
-    addPart(shoulder, new THREE.CylinderGeometry(0.085, 0.075, 0.6, 6), TUNIC, [0, -0.3, 0]);
+    addPart(shoulder, new THREE.CylinderGeometry(0.085, 0.075, 0.6, 6, 1, true), TUNIC, [0, -0.3, 0]);
     const hand = new THREE.Group();
     hand.position.y = -0.64;
     shoulder.add(hand);
@@ -104,13 +104,13 @@ export function createHuman(colors = HUMAN_COLORS, { style = 'man' } = {}) {
   const head = new THREE.Group();
   head.position.y = 0.76;
   torso.add(head);
-  addPart(head, new THREE.CylinderGeometry(0.08, 0.09, 0.12, 6), SKIN, [0, 0.02, 0]);
+  addPart(head, new THREE.CylinderGeometry(0.08, 0.09, 0.12, 6, 1, true), SKIN, [0, 0.02, 0]);
   addPart(head, new THREE.IcosahedronGeometry(0.2, 1), SKIN, [0, 0.2, 0], { scale: [1, 1.08, 0.92] });
   if (woman) {
     // Headscarf: a shell around the back and sides of the head that frames the face, plus a drape over the shoulders.
     const scarf = new THREE.MeshLambertMaterial({ color: colors.cap, flatShading: true, side: THREE.DoubleSide });
-    addPart(head, new THREE.SphereGeometry(0.245, 8, 6, -Math.PI / 2 - 0.45, Math.PI + 0.9), scarf, [-0.02, 0.21, 0], { scale: [1, 1.1, 1] });
-    addPart(head, new THREE.CylinderGeometry(0.19, 0.32, 0.24, 8), scarf, [-0.04, -0.06, 0], { scale: [0.85, 1, 1] });
+    addPart(head, new THREE.SphereGeometry(0.245, 8, 5, -Math.PI / 2 - 0.45, Math.PI + 0.9), scarf, [-0.02, 0.21, 0], { scale: [1, 1.1, 1] });
+    addPart(head, new THREE.CylinderGeometry(0.19, 0.32, 0.24, 8, 1, true), scarf, [-0.04, -0.06, 0], { scale: [0.85, 1, 1] });
   } else {
     addPart(head, new THREE.CylinderGeometry(0.175, 0.19, 0.11, 8), mat(colors.cap), [-0.01, 0.35, 0]); // kufi cap
     if (bearded) {

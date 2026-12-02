@@ -12,6 +12,7 @@ import { createShadows, varyColors } from './realism';
 import { createSpace } from './space';
 import { createSeasons, seasonAt, seasonIndex, SEASONS } from './seasons';
 import { createSound } from './sound';
+import { createSink, drawPass, makePassRenderer, placeAt, sizeSvg, trimAfter } from './svgPasses';
 
 /** Shared zoom state: 0 = in the garden, 0.5 = Earth & Moon, 1 = the whole solar system. */
 export interface ZoomState {
@@ -152,33 +153,6 @@ const clock = (T: number) => {
   const mm = Math.floor((h - hh) * 60);
   return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 };
-
-/** Puts `node` at position `at.cursor` inside `parent` (only touching the DOM if it is not already there). */
-function placeAt(parent: Element, node: Node, at: { cursor: number }) {
-  const here = parent.childNodes[at.cursor];
-  if (here !== node) parent.insertBefore(node, here ?? null);
-  at.cursor++;
-}
-/**
- * Makes a renderer path skip attribute writes that change nothing (so the browser does not
- * repaint it), and adds a stroke in the fill colour, which hides hairline seams between faces.
- */
-function guardPath(el: SVGElement & { guarded?: boolean }) {
-  const set = el.setAttribute.bind(el);
-  el.guarded = true;
-  el.setAttribute = (name: string, value: string) => {
-    if (name === 'style') {
-      const fill = /fill:([^;]+)/.exec(value);
-      if (fill) value = `${value};stroke:${fill[1]}`;
-    }
-    if (el.getAttribute(name) !== value) set(name, value);
-  };
-}
-
-/** Removes whatever is left after the cursor. */
-function trimAfter(parent: Element, at: { cursor: number }) {
-  while (parent.childNodes.length > at.cursor) parent.lastChild!.remove();
-}
 
 const shortestAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const smooth = (e0: number, e1: number, x: number): number => {
@@ -339,23 +313,11 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
   // moved when they are out of place, so unchanged parts of the garden are not repainted.
   // Moving objects each get their own renderer, so their path nodes stay theirs from frame to
   // frame; still objects share one and keep copies.
-  const { renderer, view, sink, makeRenderer } = useMemo(() => {
-    const sink = { target: null as unknown as Element, cursor: 0 };
-    const makeRenderer = () => {
-      const r = new SVGRenderer();
-      r.setQuality('high');
-      r.setPrecision(1);
-      r.autoClear = false;
-      r.domElement.appendChild = <T extends Node>(n: T) => {
-        if (!(n as unknown as { guarded?: boolean }).guarded) guardPath(n as unknown as SVGElement);
-        placeAt(sink.target, n, sink);
-        return n;
-      };
-      return r;
-    };
+  const { renderer, view, sink } = useMemo(() => {
+    const sink = createSink();
     const view = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     view.classList.add('world-svg');
-    return { renderer: makeRenderer(), view, sink, makeRenderer };
+    return { renderer: makePassRenderer(sink), view, sink };
   }, []);
 
   const sky = useRef<{ draw: Svg; sun: G; moon: G; stars: Circle[]; moonShade: Circle } | null>(null);
@@ -400,9 +362,7 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
   useEffect(() => {
     renderer.setSize(size.width, size.height);
     world.renderers.forEach((r) => r.setSize(size.width, size.height));
-    view.setAttribute('viewBox', `${-size.width / 2} ${-size.height / 2} ${size.width} ${size.height}`);
-    view.setAttribute('width', String(size.width));
-    view.setAttribute('height', String(size.height));
+    sizeSvg(view, size.width, size.height);
     fx.current?.viewbox(-size.width / 2, -size.height / 2, size.width, size.height);
     sky.current?.draw.viewbox(-size.width / 2, -size.height / 2, size.width, size.height);
     sky.current?.stars.forEach((s) => s.center((Math.random() - 0.5) * size.width, -size.height / 2 + Math.random() * size.height * 0.55));
@@ -870,14 +830,7 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
     // Shadow filters and the ground clip live inside this SVG: Chrome does not repaint a group
     // whose clip-path points into another SVG element when the group's contents change.
     placeAt(view, world.shadows.defs, top);
-    const draw = (pass: THREE.Object3D, into: Element, r: SVGRenderer) => {
-      sink.target = into;
-      sink.cursor = 0;
-      for (const o of passes) o.visible = o === pass;
-      r.clear(); // resets its path counter (its own element is always empty)
-      r.render(state.scene, state.camera);
-      trimAfter(into, sink);
-    };
+    const draw = (pass: THREE.Object3D, into: Element, r: SVGRenderer) => drawPass(r, sink, into, state.scene, state.camera, pass, passes);
     const renderPass = (pass: THREE.Object3D) => {
       const kind = world.passKind.get(pass);
       let g = kind ? world.cache.get(pass)?.g : world.groups.get(pass);
@@ -907,7 +860,7 @@ function GardenScene({ haze, zoom, stage, spaceStage, spaceHosts, simRef, wrappe
         }
         let r = world.renderers.get(pass);
         if (!r) {
-          r = makeRenderer();
+          r = makePassRenderer(sink);
           r.setSize(size.width, size.height);
           world.renderers.set(pass, r);
         }

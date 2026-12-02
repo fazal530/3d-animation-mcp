@@ -10,7 +10,8 @@
 // Sizes and distances are compressed so everything fits on screen.
 
 import * as THREE from 'three';
-import { SVGRenderer } from 'three/addons/renderers/SVGRenderer.js';
+import type { SVGRenderer } from 'three/addons/renderers/SVGRenderer.js';
+import { createSink, drawPass, makePassRenderer, placeAt, sizeSvg, trimAfter } from './svgPasses';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TAU = Math.PI * 2;
@@ -135,11 +136,12 @@ export interface SpaceContext {
 export function createSpace() {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(40, 1, 0.02, 600);
-  const renderer = new SVGRenderer();
-  renderer.setQuality('high');
-  renderer.setPrecision(1);
-  renderer.autoClear = false;
-  renderer.domElement.classList.add('world-svg');
+  // Each body is drawn by its own renderer into its own <g> in `view`, kept between frames.
+  const sink = createSink();
+  const view = document.createElementNS(SVG_NS, 'svg');
+  view.classList.add('world-svg');
+  const renderers = new Map<THREE.Object3D, SVGRenderer>();
+  const groups = new Map<THREE.Object3D, SVGGElement>();
 
   scene.add(new THREE.AmbientLight('#1b2034'));
   const sunLight = new THREE.PointLight('#fff4e0', 1.5, 0);
@@ -205,8 +207,22 @@ export function createSpace() {
   });
 
   // The Moon.
-  const moon = paintedSphere(MOON_R, 6, (d) => mix('#7d7a76', '#d6d2cb', 0.55 + 0.45 * noise(d.x * 5, d.y * 5, d.z * 5)));
+  const moonPaint = (d: THREE.Vector3) => mix('#7d7a76', '#d6d2cb', 0.55 + 0.45 * noise(d.x * 5, d.y * 5, d.z * 5));
+  const moon = paintedSphere(MOON_R, 6, moonPaint);
   scene.add(moon);
+
+  // Seen from across the solar system these bodies are only a few pixels wide: swap in
+  // coarser geometry there (far fewer paths to draw every frame).
+  const planetBody = (name: string) => planets.find((p) => p.def.name === name)!;
+  const lods = [
+    { mesh: moon, lo: paintedSphere(MOON_R, 2, moonPaint).geometry },
+    { mesh: earthFar as THREE.Mesh, lo: paintedSphere(EARTH_R, 2, earthColor).geometry },
+    { mesh: cloudsFar, lo: patchySphere(EARTH_R * 1.03, 2, cloudy, cloudMat).geometry },
+    ...['Jupiter', 'Saturn'].map((name) => {
+      const p = planetBody(name);
+      return { mesh: p.spin.children[0] as THREE.Mesh, lo: paintedSphere(p.def.r, 3, (d) => p.def.paint(d, noise(d.x * 3, d.y * 3, d.z * 3))).geometry };
+    }),
+  ].map((l) => ({ ...l, hi: l.mesh.geometry }));
 
   // --- 2D layers: behind (stars, Milky Way, glows) and in front (labels, garden marker) ---
   const back = svgEl('svg');
@@ -292,14 +308,15 @@ export function createSpace() {
 
   function mount(backHost: HTMLElement, worldHost: HTMLElement, frontHost: HTMLElement) {
     backHost.appendChild(back);
-    worldHost.appendChild(renderer.domElement);
+    worldHost.appendChild(view);
     frontHost.appendChild(front);
   }
 
   function resize(w: number, h: number) {
     W = w;
     H = h;
-    renderer.setSize(w, h);
+    renderers.forEach((r) => r.setSize(w, h));
+    sizeSvg(view, w, h);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     for (const svg of [back, front]) {
@@ -347,6 +364,8 @@ export function createSpace() {
     earthNear.visible = cloudsNear.visible = near;
     earthFar.visible = cloudsFar.visible = !near;
     for (const p of planets) if (p !== earth) p.root.userData.hidden = s0 < 0.58;
+    const tiny = s0 > 0.75;
+    for (const l of lods) l.mesh.geometry = tiny ? l.lo : l.hi;
     ringGroup.userData.hidden = s0 < 0.58;
     // --- Camera: above the garden → Earth & Moon → whole system ---
     scene.updateMatrixWorld();
@@ -469,19 +488,29 @@ export function createSpace() {
       .map((o) => ({ o, d: o.getWorldPosition(tmp).distanceTo(camera.position) }))
       .sort((a, b) => b.d - a.d)
       .map((x) => x.o);
-    renderer.clear();
-    renderer.domElement.style.backgroundColor = 'transparent';
-    renderer.domElement.appendChild(underlay);
+    const top = { cursor: 0 };
+    placeAt(view, underlay, top);
     for (const pass of passes) {
-      if (pass.userData.hidden || pass.parent?.parent?.userData.hidden) continue;
-      for (const o of bodies) o.visible = o === pass;
-      renderer.render(scene, camera);
+      let g = groups.get(pass);
+      if (!g) {
+        g = document.createElementNS(SVG_NS, 'g');
+        groups.set(pass, g);
+      }
+      const hidden = !!(pass.userData.hidden || pass.parent?.parent?.userData.hidden);
+      if (hidden !== (g.style.display === 'none')) g.style.display = hidden ? 'none' : '';
+      if (!hidden) {
+        let r = renderers.get(pass);
+        if (!r) {
+          r = makePassRenderer(sink);
+          r.setSize(W, H);
+          renderers.set(pass, r);
+        }
+        drawPass(r, sink, g, scene, camera, pass, bodies);
+      }
+      placeAt(view, g, top);
     }
-    for (const node of renderer.domElement.children) {
-      const el = node as SVGElement;
-      if (el.tagName === 'path') el.style.stroke = el.style.fill;
-    }
+    trimAfter(view, top);
   }
 
-  return { mount, resize, update, render, moonPhase: () => moonPhase, dom: { back, world: renderer.domElement, front } };
+  return { mount, resize, update, render, moonPhase: () => moonPhase, dom: { back, world: view, front } };
 }
